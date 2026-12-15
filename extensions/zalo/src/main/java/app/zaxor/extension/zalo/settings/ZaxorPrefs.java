@@ -398,6 +398,8 @@ public final class ZaxorPrefs {
     public static final String CUSTOM_EMOJI_REACTION = "custom_emoji_reaction";
     /** Recent custom reaction emojis (comma-separated, device-local). */
     public static final String CUSTOM_EMOJI_RECENTS = "custom_emoji_recents";
+    /** Pinned favorite custom reaction emojis (JSON array, device-local). */
+    public static final String CUSTOM_EMOJI_FAVORITES = "custom_emoji_favorites";
     /** Unhide Zalo's hidden/maintenance-only Google Drive backup UI sections; opt-in default off. */
     public static final String RESTORE_GOOGLE_DRIVE_BACKUP = "restore_google_drive_backup";
     /** Custom disappearing message outgoing timer in seconds (0 = Zalo default); default 0. */

@@ -12,7 +12,9 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
 import android.text.InputFilter;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -27,7 +29,10 @@ import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 import app.zaxor.extension.zalo.settings.ZaxorPrefs;
 import app.zaxor.extension.zalo.shared.SimpleJson;
@@ -35,11 +40,13 @@ import app.zaxor.extension.zalo.ui.ZaloUi;
 
 /**
  * Categorized Aurora X0R Unicode emoji reaction studio with category filter pills, per-device
- * JSON-backed Recents bar, 120+ curated emojis, and validated free-form Unicode emoji input
- * (supporting skin tones, ZWJ sequences, regional flags, and keycap emojis).
+ * JSON-backed Favorites &amp; Recents bars, full Unicode Emoji block generator, live search filter,
+ * optional short-text mode, and validated free-form Unicode emoji input (supporting skin tones,
+ * ZWJ sequences, regional flags, and keycap emojis).
  */
 public final class EmojiReactionDialog {
     private static final int MAX_RECENTS = 18;
+    private static final int MAX_FAVORITES = 24;
     private static final int MAX_EMOJI_UTF16 = 16;
 
     public interface Callback {
@@ -57,6 +64,20 @@ public final class EmojiReactionDialog {
             this.emojis = emojis;
         }
     }
+
+    private static final int[][] UNICODE_BLOCKS = {
+        { 0x1F600, 0x1F64F }, // Emoticons
+        { 0x1F300, 0x1F5FF }, // Misc Symbols & Pictographs
+        { 0x1F680, 0x1F6FF }, // Transport & Map
+        { 0x1F7E0, 0x1F7EB }, // Geometric Shapes Extended
+        { 0x1F900, 0x1F9FF }, // Supplemental Symbols & Pictographs
+        { 0x1FA70, 0x1FAFF }, // Symbols & Pictographs Extended-A
+        { 0x2600, 0x27BF }    // Misc Symbols & Dingbats
+    };
+
+    private static final String[] CURATED_ZWJ_EXTRAS = {
+        "❤️‍🔥", "🫡", "🫠", "🥹", "🤝", "👨‍💻", "🏳️‍🌈", "🫶"
+    };
 
     private static final Category[] CATEGORIES = {
         new Category("🔥 Phổ biến", "🔥 Popular", new String[] {
@@ -82,10 +103,28 @@ public final class EmojiReactionDialog {
         new Category("☕ Ăn & Chill", "☕ Food & Fun", new String[] {
             "☕", "🧋", "🍺", "🥂", "🍷", "🍕", "🍜", "🍣", "🍔", "🍟", "🎂", "🍰",
             "🍓", "🍉", "🍑", "🥑", "🚀", "🚗", "✈️", "🎵", "🎮", "⚽", "🎯", "🇻🇳"
-        })
+        }),
+        new Category("🌐 Tất cả", "🌐 All Unicode", generateAllUnicodeEmojis())
     };
 
     private EmojiReactionDialog() { }
+
+    static String[] generateAllUnicodeEmojis() {
+        Set<String> seen = new LinkedHashSet<>();
+        for (String extra : CURATED_ZWJ_EXTRAS) {
+            seen.add(extra);
+        }
+        for (int[] block : UNICODE_BLOCKS) {
+            for (int cp = block[0]; cp <= block[1]; cp++) {
+                if (!Character.isDefined(cp)) continue;
+                int type = Character.getType(cp);
+                if (type == Character.OTHER_SYMBOL || type == Character.MODIFIER_SYMBOL) {
+                    seen.add(new String(Character.toChars(cp)));
+                }
+            }
+        }
+        return seen.toArray(new String[0]);
+    }
 
     /** Pure helper to record a newly used emoji at the front of the bounded JSON recents array. */
     public static String prependRecent(String existingStored, String emoji) {
@@ -98,8 +137,26 @@ public final class EmojiReactionDialog {
         return SimpleJson.stringify(list);
     }
 
+    /** Pure helper to toggle an emoji in the bounded JSON favorites array. */
+    public static String toggleFavorite(String existingStored, String emoji) {
+        String clean = sanitizeCustomInput(emoji, true);
+        if (clean.isEmpty()) return existingStored == null ? "" : existingStored;
+        List<String> list = parseEmojiList(existingStored, MAX_FAVORITES, true);
+        if (list.contains(clean)) {
+            list.remove(clean);
+        } else {
+            list.add(0, clean);
+            while (list.size() > MAX_FAVORITES) list.remove(list.size() - 1);
+        }
+        return SimpleJson.stringify(list);
+    }
+
     /** Parses JSON-array recents (with graceful fallback for legacy comma-separated lists). */
     public static List<String> parseRecents(String stored) {
+        return parseEmojiList(stored, MAX_RECENTS, false);
+    }
+
+    private static List<String> parseEmojiList(String stored, int limit, boolean allowText) {
         List<String> out = new ArrayList<>();
         if (stored == null) return out;
         String trimmed = stored.trim();
@@ -109,10 +166,10 @@ public final class EmojiReactionDialog {
                 List<Object> arr = SimpleJson.parseArray(trimmed);
                 for (Object elem : arr) {
                     if (!(elem instanceof String)) continue;
-                    String clean = sanitizeSingleEmoji((String) elem);
+                    String clean = sanitizeCustomInput((String) elem, allowText);
                     if (!clean.isEmpty() && !out.contains(clean)) {
                         out.add(clean);
-                        if (out.size() >= MAX_RECENTS) break;
+                        if (out.size() >= limit) break;
                     }
                 }
                 return out;
@@ -121,10 +178,10 @@ public final class EmojiReactionDialog {
             }
         }
         for (String part : trimmed.split(",")) {
-            String clean = sanitizeSingleEmoji(part);
+            String clean = sanitizeCustomInput(part, allowText);
             if (!clean.isEmpty() && !out.contains(clean)) {
                 out.add(clean);
-                if (out.size() >= MAX_RECENTS) break;
+                if (out.size() >= limit) break;
             }
         }
         return out;
@@ -135,6 +192,14 @@ public final class EmojiReactionDialog {
      * ASCII text, commas, Bidi/format overrides, and dangling ZWJ sequences.
      */
     public static String sanitizeSingleEmoji(String raw) {
+        return sanitizeCustomInput(raw, false);
+    }
+
+    /**
+     * Validates either a strict single Unicode emoji (when {@code allowText == false}) or
+     * a short custom reaction string (<= 16 UTF-16 units, stripping control/Bidi chars).
+     */
+    public static String sanitizeCustomInput(String raw, boolean allowText) {
         if (raw == null) return "";
         String trimmed = raw.trim();
         if (trimmed.isEmpty()) return "";
@@ -145,9 +210,10 @@ public final class EmojiReactionDialog {
             int cp = trimmed.codePointAt(i);
             int charCount = Character.charCount(cp);
             i += charCount;
-            if (Character.isISOControl(cp) || Character.isWhitespace(cp)) break;
+            if (Character.isISOControl(cp)) break;
+            if (!allowText && Character.isWhitespace(cp)) break;
             if (cp == ',' || isDisallowedFormatOrBidi(cp)) return "";
-            if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z')) return "";
+            if (!allowText && ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z'))) return "";
             if (sb.length() + charCount > MAX_EMOJI_UTF16) break;
             sb.appendCodePoint(cp);
             int type = Character.getType(cp);
@@ -161,6 +227,9 @@ public final class EmojiReactionDialog {
         while (sb.length() > 0 && sb.charAt(sb.length() - 1) == '\u200D') {
             sb.setLength(sb.length() - 1);
         }
+        if (allowText) {
+            return sb.toString().trim();
+        }
         return hasEmojiSymbol ? sb.toString() : "";
     }
 
@@ -172,6 +241,18 @@ public final class EmojiReactionDialog {
         if (cp >= 0x202A && cp <= 0x202E) return true;
         if (cp >= 0x2060 && cp <= 0x206F) return true;
         return cp >= 0xE0000 && cp <= 0xE007F;
+    }
+
+    private static boolean matchesQuery(String emoji, String query) {
+        if (query.isEmpty()) return true;
+        if (emoji.toLowerCase(Locale.ROOT).contains(query)) return true;
+        for (int i = 0; i < emoji.length(); ) {
+            int cp = emoji.codePointAt(i);
+            i += Character.charCount(cp);
+            String hex = Integer.toHexString(cp).toLowerCase(Locale.ROOT);
+            if (hex.contains(query)) return true;
+        }
+        return false;
     }
 
     public static void show(Context context, boolean darkMode, boolean vietnamese, Callback callback) {
@@ -196,14 +277,14 @@ public final class EmojiReactionDialog {
 
         TextView subView = new TextView(context);
         subView.setText(vietnamese
-            ? "Chạm để thả ngay hoặc nhập bất kỳ biểu tượng nào từ bàn phím"
-            : "Tap any emoji or enter any Unicode emoji from your keyboard");
+            ? "Chạm để thả, nhấn giữ để ghim Yêu thích hoặc tìm toàn bộ Unicode"
+            : "Tap to react, long-press to pin Favorites, or search full Unicode");
         subView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         subView.setTextColor(ZaloUi.secondaryText(darkMode));
         subView.setPadding(0, ZaloUi.px(context, 2), 0, ZaloUi.px(context, 10));
         root.addView(subView);
 
-        // Custom input row
+        // Custom input row + Aa text mode toggle
         LinearLayout inputRow = new LinearLayout(context);
         inputRow.setOrientation(LinearLayout.HORIZONTAL);
         inputRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -218,11 +299,22 @@ public final class EmojiReactionDialog {
         customInput.setSingleLine(true);
         customInput.setBackground(null);
         customInput.setFilters(new InputFilter[] { new InputFilter.LengthFilter(MAX_EMOJI_UTF16) });
-        customInput.setHint(vietnamese ? "Nhập emoji bất kỳ..." : "Type any emoji...");
+        customInput.setHint(vietnamese ? "Nhập emoji hoặc tìm (vd: 1f525)..." : "Type emoji or filter...");
         customInput.setTextColor(ZaloUi.primaryText(context, darkMode));
         customInput.setHintTextColor(ZaloUi.secondaryText(darkMode));
-        customInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        customInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         inputRow.addView(customInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final boolean[] allowTextMode = { false };
+        TextView textModeBtn = new TextView(context);
+        textModeBtn.setText("Aa");
+        textModeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        textModeBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        textModeBtn.setPadding(ZaloUi.px(context, 8), ZaloUi.px(context, 6), ZaloUi.px(context, 8), ZaloUi.px(context, 6));
+        LinearLayout.LayoutParams tmLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tmLp.rightMargin = ZaloUi.px(context, 6);
+        inputRow.addView(textModeBtn, tmLp);
 
         TextView sendBtn = new TextView(context);
         sendBtn.setText(vietnamese ? "Thả ngay" : "React");
@@ -275,14 +367,17 @@ public final class EmojiReactionDialog {
         closeBtn.setOnClickListener(v -> dialog.dismiss());
 
         Callback dispatch = chosen -> {
-            String clean = sanitizeSingleEmoji(chosen);
+            String clean = sanitizeCustomInput(chosen, allowTextMode[0]);
             if (clean.isEmpty()) {
-                Toast.makeText(context, vietnamese ? "Hãy nhập 1 emoji hợp lệ" : "Enter a valid emoji",
+                Toast.makeText(context,
+                    vietnamese ? "Hãy nhập 1 emoji hợp lệ (hoặc bật Aa)" : "Enter a valid emoji (or enable Aa)",
                     Toast.LENGTH_SHORT).show();
                 return;
             }
-            String prev = ZaxorPrefs.of(context).getString(ZaxorPrefs.CUSTOM_EMOJI_RECENTS, "");
-            ZaxorPrefs.of(context).edit().putString(ZaxorPrefs.CUSTOM_EMOJI_RECENTS, prependRecent(prev, clean)).apply();
+            if (!allowTextMode[0]) {
+                String prev = ZaxorPrefs.of(context).getString(ZaxorPrefs.CUSTOM_EMOJI_RECENTS, "");
+                ZaxorPrefs.of(context).edit().putString(ZaxorPrefs.CUSTOM_EMOJI_RECENTS, prependRecent(prev, clean)).apply();
+            }
             dialog.dismiss();
             callback.onEmojiPicked(clean);
         };
@@ -290,23 +385,66 @@ public final class EmojiReactionDialog {
         sendBtn.setOnClickListener(v -> dispatch.onEmojiPicked(
             customInput.getText() == null ? "" : customInput.getText().toString()));
 
-        List<String> recents = parseRecents(ZaxorPrefs.of(context).getString(ZaxorPrefs.CUSTOM_EMOJI_RECENTS, ""));
+        final List<String> favorites = new ArrayList<>(
+            parseEmojiList(ZaxorPrefs.of(context).getString(ZaxorPrefs.CUSTOM_EMOJI_FAVORITES, ""), MAX_FAVORITES, true));
+        final List<String> recents = parseRecents(ZaxorPrefs.of(context).getString(ZaxorPrefs.CUSTOM_EMOJI_RECENTS, ""));
         final int[] activeTab = { 0 };
         final List<TextView> tabChips = new ArrayList<>();
 
-        Runnable renderGrid = () -> {
+        Runnable styleAa = () -> styleTabChip(textModeBtn, context, darkMode, allowTextMode[0]);
+        styleAa.run();
+        textModeBtn.setOnClickListener(v -> {
+            allowTextMode[0] = !allowTextMode[0];
+            styleAa.run();
+        });
+
+        final Runnable[] renderGridHolder = new Runnable[1];
+        Callback onLongPin = emoji -> {
+            String prevFav = ZaxorPrefs.of(context).getString(ZaxorPrefs.CUSTOM_EMOJI_FAVORITES, "");
+            String updated = toggleFavorite(prevFav, emoji);
+            ZaxorPrefs.of(context).edit().putString(ZaxorPrefs.CUSTOM_EMOJI_FAVORITES, updated).apply();
+            favorites.clear();
+            favorites.addAll(parseEmojiList(updated, MAX_FAVORITES, true));
+            Toast.makeText(context,
+                favorites.contains(emoji)
+                    ? (vietnamese ? "Đã ghim vào Yêu thích: " + emoji : "Pinned to Favorites: " + emoji)
+                    : (vietnamese ? "Đã bỏ khỏi Yêu thích: " + emoji : "Removed from Favorites: " + emoji),
+                Toast.LENGTH_SHORT).show();
+            if (renderGridHolder[0] != null) renderGridHolder[0].run();
+        };
+
+        renderGridHolder[0] = () -> {
             content.removeAllViews();
-            if (activeTab[0] == 0 && !recents.isEmpty()) {
-                addSection(content, context, darkMode, vietnamese ? "Gần đây" : "Recent", recents, dispatch);
+            String query = customInput.getText() == null ? "" : customInput.getText().toString().trim().toLowerCase(Locale.ROOT);
+
+            if (activeTab[0] == 0 && query.isEmpty() && !favorites.isEmpty()) {
+                addSection(content, context, darkMode, vietnamese ? "⭐ Yêu thích" : "⭐ Favorites", favorites, dispatch, onLongPin);
             }
+            if (activeTab[0] == 0 && query.isEmpty() && !recents.isEmpty()) {
+                addSection(content, context, darkMode, vietnamese ? "Gần đây" : "Recent", recents, dispatch, onLongPin);
+            }
+
             Category cat = CATEGORIES[activeTab[0]];
-            addSection(content, context, darkMode, vietnamese ? cat.labelVi : cat.labelEn,
-                Arrays.asList(cat.emojis), dispatch);
+            List<String> filtered = new ArrayList<>();
+            for (String em : cat.emojis) {
+                if (matchesQuery(em, query)) {
+                    filtered.add(em);
+                }
+            }
+            addSection(content, context, darkMode, vietnamese ? cat.labelVi : cat.labelEn, filtered, dispatch, onLongPin);
             scroll.scrollTo(0, 0);
             for (int idx = 0; idx < tabChips.size(); idx++) {
                 styleTabChip(tabChips.get(idx), context, darkMode, idx == activeTab[0]);
             }
         };
+
+        customInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) {
+                if (renderGridHolder[0] != null) renderGridHolder[0].run();
+            }
+        });
 
         for (int idx = 0; idx < CATEGORIES.length; idx++) {
             final int tabIdx = idx;
@@ -318,7 +456,7 @@ public final class EmojiReactionDialog {
             chip.setPadding(ZaloUi.px(context, 12), ZaloUi.px(context, 6), ZaloUi.px(context, 12), ZaloUi.px(context, 6));
             chip.setOnClickListener(v -> {
                 activeTab[0] = tabIdx;
-                renderGrid.run();
+                renderGridHolder[0].run();
             });
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -327,7 +465,7 @@ public final class EmojiReactionDialog {
             tabChips.add(chip);
         }
 
-        renderGrid.run();
+        renderGridHolder[0].run();
         dialog.show();
         Window win = dialog.getWindow();
         if (win != null) {
@@ -349,7 +487,7 @@ public final class EmojiReactionDialog {
     }
 
     private static void addSection(LinearLayout parent, Context context, boolean darkMode,
-            String title, List<String> emojis, Callback onPick) {
+            String title, List<String> emojis, Callback onPick, Callback onLongPin) {
         TextView hdr = new TextView(context);
         hdr.setText(title);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -367,6 +505,12 @@ public final class EmojiReactionDialog {
             cell.setTextSize(TypedValue.COMPLEX_UNIT_SP, 23);
             cell.setGravity(Gravity.CENTER);
             cell.setOnClickListener(v -> onPick.onEmojiPicked(emoji));
+            if (onLongPin != null) {
+                cell.setOnLongClickListener(v -> {
+                    onLongPin.onEmojiPicked(emoji);
+                    return true;
+                });
+            }
             GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
             glp.width = cellSize;
             glp.height = cellSize;
